@@ -5,6 +5,7 @@ use crate::vector_arithmetic::VectorArithmetic;
 pub struct Spring {
     pub angular_frequency: f64,
     pub decay_constant: f64,
+    pub delay: f64,
     pub mass: f64,
 }
 
@@ -13,8 +14,15 @@ impl Spring {
         Self {
             angular_frequency,
             decay_constant,
+            delay: 0.0,
             mass,
         }
+    }
+
+    #[inline]
+    pub fn with_delay(mut self, delay: f64) -> Self {
+        self.delay = delay;
+        self
     }
 }
 
@@ -71,6 +79,7 @@ impl Spring {
         Self {
             angular_frequency,
             decay_constant,
+            delay: 0.0,
             mass,
         }
     }
@@ -146,6 +155,7 @@ impl Spring {
         Self {
             angular_frequency,
             decay_constant,
+            delay: 0.0,
             mass,
         }
     }
@@ -203,6 +213,7 @@ impl Spring {
         Self {
             angular_frequency,
             decay_constant,
+            delay: 0.0,
             mass: 1.0,
         }
     }
@@ -370,6 +381,7 @@ impl Spring {
         Self {
             angular_frequency: omega,
             decay_constant: decay,
+            delay: 0.0,
             mass: 1.0,
         }
     }
@@ -412,7 +424,7 @@ impl Spring {
                 let diff = current_value - target.clone();
                 let distance = diff.magnitude_squared().sqrt();
                 if distance.is_nan() || distance.is_infinite() {
-                    break;
+                    return 0.0;
                 }
 
                 if best_distance >= epsilon {
@@ -423,13 +435,13 @@ impl Spring {
                 } else if distance >= epsilon {
                     best_distance = f64::INFINITY;
                 } else if time - best_time > 1.0 {
-                    return best_time;
+                    return self.delay + best_time;
                 }
 
                 time += 0.1;
             }
 
-            return 0.0;
+            return self.delay;
         }
 
         let magnitude = (target.clone().scaled_by(self.decay_constant) - initial_velocity)
@@ -437,7 +449,7 @@ impl Spring {
             .sqrt()
             + target.magnitude_squared().sqrt();
         let settling_time = -(epsilon / magnitude).ln() / self.decay_constant;
-        settling_time.max(0.0)
+        self.delay + settling_time.max(0.0)
     }
 
     /// Calculates the value of the spring at a given time given a target amount of change.
@@ -445,6 +457,11 @@ impl Spring {
     where
         V: VectorArithmetic,
     {
+        if !(time > self.delay) {
+            return V::ZERO;
+        }
+        let time = time - self.delay;
+
         if self.angular_frequency > 0.0 {
             let angle = self.angular_frequency * time;
             let sin_val = angle.sin();
@@ -480,6 +497,11 @@ impl Spring {
     where
         V: VectorArithmetic,
     {
+        if !(time > self.delay) {
+            return initial_velocity;
+        }
+        let time = time - self.delay;
+
         if self.angular_frequency > 0.0 {
             let damping_term = (-self.decay_constant * time).exp();
             let angle = self.angular_frequency * time;
@@ -506,10 +528,16 @@ impl Spring {
             let term1 = negative_freq_minus_damping * exp_term1;
             let term2 = damping_minus_freq * exp_term2;
 
+            // Note: SwiftUI's `Spring.velocity` erroneously retains the `+ 1.0` constant
+            // from the overdamped position formula in `value(target:initialVelocity:time:)`.
+            // Because `d/dt(1) == 0`, keeping `+ 1.0` shifts every overdamped velocity by
+            // `+target` for `time > delay`, prevents velocity from decaying to zero, and
+            // corrupts multi-step `update(value:velocity:target:deltaTime:)` integration.
+            // Respring intentionally omits `+ 1.0` so `velocity` is the true time derivative
+            // of `value`.
             let scale_factor = ((self.decay_constant - self.angular_frequency) * term1
                 + negative_freq_minus_damping * term2)
-                / (self.angular_frequency * 2.0)
-                + 1.0;
+                / (self.angular_frequency * 2.0);
             let velocity_factor = (term1 - term2) / (self.angular_frequency * 2.0);
 
             target.clone().scaled_by(scale_factor)
@@ -630,5 +658,79 @@ impl Spring {
     #[inline]
     pub fn bouncy_with_duration(duration: f64, extra_bounce: f64) -> Self {
         Self::with_duration_bounce(duration, 0.3 + extra_bounce)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Spring;
+
+    #[test]
+    fn overdamped_velocity_and_time_guard() {
+        let spring = Spring::with_mass_stiffness_damping(1.0, 100.0, 30.0, true);
+        assert_eq!(spring.delay, 0.0);
+
+        for initial_velocity in [0.0_f64, 12.5_f64] {
+            for time in [-0.05, 0.0, f64::NAN] {
+                assert_eq!(spring.value(100.0_f64, initial_velocity, time), 0.0);
+                assert_eq!(
+                    spring.velocity(100.0_f64, initial_velocity, time),
+                    initial_velocity
+                );
+            }
+
+            // Continuous as t -> 0+ (no +target jump).
+            assert!(
+                (spring.velocity(100.0_f64, initial_velocity, 1e-9) - initial_velocity).abs() < 1e-4
+            );
+
+            // Matches numerical derivative of `value`.
+            let h = 1e-6;
+            for time in [0.05, 0.1, 0.3, 1.0] {
+                let numerical = (spring.value(100.0_f64, initial_velocity, time + h)
+                    - spring.value(100.0_f64, initial_velocity, time - h))
+                    / (2.0 * h);
+                let analytical = spring.velocity(100.0_f64, initial_velocity, time);
+                assert!((analytical - numerical).abs() < 1e-5);
+            }
+
+            // Decays to 0 as t -> +infinity.
+            assert!(spring.velocity(100.0_f64, initial_velocity, 20.0).abs() < 1e-12);
+        }
+
+        // Multi-step `update` stays consistent with closed-form `value`/`velocity`.
+        let mut value = 0.0_f64;
+        let mut velocity = 0.0_f64;
+        for _ in 0..5 {
+            spring.update(&mut value, &mut velocity, 100.0_f64, 0.05);
+        }
+        assert!((value - spring.value(100.0_f64, 0.0_f64, 0.25)).abs() < 1e-12);
+        assert!((velocity - spring.velocity(100.0_f64, 0.0_f64, 0.25)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn delay_behavior() {
+        let base = Spring::with_duration_bounce(0.5, 0.0);
+        let delayed = base.with_delay(0.3);
+        assert_eq!(delayed.delay, 0.3);
+
+        for time in [-0.1, 0.0, 0.2, 0.3, f64::NAN] {
+            assert_eq!(delayed.value(100.0, 5.0, time), 0.0);
+            assert_eq!(delayed.velocity(100.0, 5.0, time), 5.0);
+        }
+
+        assert_eq!(delayed.value(100.0, 5.0, 0.5), base.value(100.0, 5.0, 0.2));
+        assert_eq!(
+            delayed.velocity(100.0, 5.0, 0.5),
+            base.velocity(100.0, 5.0, 0.2)
+        );
+        assert_eq!(delayed.settling_duration(), 1.4);
+
+        let underdamped = Spring::with_duration_bounce(0.5, 0.2);
+        let underdamped_delayed = underdamped.with_delay(0.3);
+        assert_eq!(
+            underdamped_delayed.settling_duration(),
+            0.3 + underdamped.settling_duration()
+        );
     }
 }

@@ -39,7 +39,7 @@ extension Spring {
                 let diff = currentValue - target
                 let distance = sqrt(diff.magnitudeSquared)
                 if distance.isNaN || distance.isInfinite {
-                    break
+                    return 0
                 }
                 
                 if bestDistance >= epsilon {
@@ -51,23 +51,28 @@ extension Spring {
                     if distance >= epsilon {
                         bestDistance = .infinity
                     } else if time - bestTime > 1 {
-                        return bestTime
+                        return delay + bestTime
                     }
                 }
                 
                 time += 0.1
             }
             
-            return 0
+            return delay
         }
         
         let magnitude = (target.scaled(by: decayConstant) - initialVelocity).magnitudeSquared.squareRoot() + sqrt(target.magnitudeSquared)
         let settlingTime = -log(epsilon / magnitude) / decayConstant
-        return max(0, settlingTime)
+        return delay + max(0, settlingTime)
     }
 
     /// Calculates the value of the spring at a given time given a target amount of change.
     public func value<V>(target: V, initialVelocity: V = .zero, time: TimeInterval) -> V where V: VectorArithmetic {
+        guard time > delay else {
+            return .zero
+        }
+        let time = time - delay
+
         if angularFrequency > 0 {
             let sincos = __sincos_stret(angularFrequency * time)
             let sinval = sincos.__sinval
@@ -94,6 +99,11 @@ extension Spring {
 
     /// Calculates the velocity of the spring at a given time given a target amount of change.
     public func velocity<V>(target: V, initialVelocity: V = .zero, time: TimeInterval) -> V where V: VectorArithmetic {
+        guard time > delay else {
+            return initialVelocity
+        }
+        let time = time - delay
+
         if angularFrequency > 0 {
             let dampingTerm = exp(-decayConstant * time)
             let sincos = __sincos_stret(angularFrequency * time)
@@ -114,7 +124,14 @@ extension Spring {
             let term1 = negativeFreqMinusDamping * expTerm1
             let term2 = dampingMinusFreq * expTerm2
 
-            let scaleFactor = ((decayConstant - angularFrequency) * term1 + negativeFreqMinusDamping * term2) / (angularFrequency * 2) + 1
+            // Note: SwiftUI's `Spring.velocity` erroneously retains the `+ 1` constant
+            // from the overdamped position formula in `value(target:initialVelocity:time:)`.
+            // Because `d/dt(1) == 0`, keeping `+ 1` shifts every overdamped velocity by
+            // `+target` for `time > delay`, prevents velocity from decaying to zero, and
+            // corrupts multi-step `update(value:velocity:target:deltaTime:)` integration.
+            // Respring intentionally omits `+ 1` so `velocity` is the true time derivative
+            // of `value`.
+            let scaleFactor = ((decayConstant - angularFrequency) * term1 + negativeFreqMinusDamping * term2) / (angularFrequency * 2)
             let velocityFactor = (term1 - term2) / (angularFrequency * 2)
 
             return target.scaled(by: scaleFactor) - initialVelocity.scaled(by: velocityFactor)

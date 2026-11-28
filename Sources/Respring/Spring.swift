@@ -14,12 +14,20 @@ public struct Spring: Hashable, Sendable {
 
     var angularFrequency: Double
     var decayConstant: Double
+    var delay: Double = 0
     var _mass: Double
-    
-    init(angularFrequency: Double, decayConstant: Double, mass: Double) {
+
+    init(angularFrequency: Double, decayConstant: Double, delay: Double = 0, mass: Double) {
         self.angularFrequency = angularFrequency
         self.decayConstant = decayConstant
+        self.delay = delay
         self._mass = mass
+    }
+
+    func delay(_ delay: TimeInterval) -> Spring {
+        var copy = self
+        copy.delay = delay
+        return copy
     }
 }
 

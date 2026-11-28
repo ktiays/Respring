@@ -105,3 +105,17 @@ Or install using cargo:
 ```bash
 cargo add respring
 ```
+
+## Known Differences from SwiftUI
+
+### Overdamped `velocity` Bug Fix
+
+In SwiftUI's native `Spring` implementation, the overdamped branch (`angularFrequency < 0`, triggered by `Spring(mass:stiffness:damping:allowOverDamping: true)` or a negative `bounce`) of `velocity(target:initialVelocity:time:)` erroneously keeps the `+ 1` constant term from the position formula `value(target:initialVelocity:time:)`.
+
+Because the time derivative of a constant is `0`, retaining `+ 1` adds an erroneous `+target` offset to every overdamped velocity for `time > delay`:
+
+- **Discontinuity at `time -> 0+`**: Starting from rest (`initialVelocity = 0`) toward `target = 100`, SwiftUI returns `0` at `time = 0` (due to the `time > delay` guard), then immediately jumps to `~100` for any `time > 0`.
+- **Non-zero resting velocity**: As `time -> +infinity`, the true velocity decays to `0`, whereas SwiftUI's velocity converges to `target`.
+- **Drifting `update(value:velocity:target:deltaTime:)`**: Calling `update` repeatedly feeds the spurious `+delta` velocity into subsequent steps, causing the integrated position to diverge from the closed-form `value(target:initialVelocity:time:)`.
+
+**Respring intentionally fixes this bug** in both the Swift and Rust implementations by removing the erroneous `+ 1` term so that `velocity` is the true analytical time derivative of `value`. All other calculations—including `value` (for all damping regimes), `velocity` for underdamped and critically damped springs, `force`, `settlingDuration`, and `delay` handling—remain identical to SwiftUI.
